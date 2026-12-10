@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import threading
+import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -38,6 +40,8 @@ def test_ui_get_root_honest_scope() -> None:
         assert 'id="advanced"' in html
         assert 'id="about"' in html
         assert "does not mail" in html.lower() or "did not mail" in html.lower()
+        assert "AES-256-GCM" in html
+        assert "key is not saved" in html.lower()
         assert "Init" in html
         assert "Drop" in html
         assert "Check in" in html
@@ -82,6 +86,43 @@ def test_ui_get_root_honest_scope() -> None:
         assert state["counts"]["drops"] >= 1
         assert state["mails"] is False
         assert state["deadman_local"] is True
+        assert state["key_stored"] is False
+        assert state["ledger_labels_encrypted"] is False
+        assert state["confidentiality"] == "file-bytes-aes-256-gcm"
+        store = Path(state["store"])
+        sealed = list(store.glob("drops/*/sample-drop.txt"))
+        assert len(sealed) == 1
+        blob = sealed[0].read_bytes()
+        assert blob.startswith(b"WL1")
+        assert b"sample drop" not in blob
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_ui_sample_refuses_without_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("WHISTLELOCK_KEY", raising=False)
+    httpd = _serve()
+    port = httpd.server_address[1]
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/sample",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req, timeout=8)
+            raise AssertionError("sample stored evidence without a key")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 409
+            body = json.loads(exc.read().decode("utf-8"))
+        assert "WHISTLELOCK_KEY" in body["error"]
+        assert body["key_stored"] is False
+        store = Path(body["store"])
+        assert list(store.glob("drops/*")) == []
+        tree = b"".join(path.read_bytes() for path in store.rglob("*") if path.is_file())
+        assert b"sample drop" not in tree
     finally:
         httpd.shutdown()
         httpd.server_close()

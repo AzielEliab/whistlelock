@@ -13,6 +13,7 @@ from typing import Callable
 from whistlelock import __version__
 from whistlelock.engine import (
     ENGINE_VERSION,
+    ENVELOPE_MAGIC,
     GENESIS,
     LIMITATION,
     SPEC_STRING,
@@ -25,6 +26,9 @@ from whistlelock.engine import (
     tick,
     verify,
 )
+
+# Temporary self-check only. Never used for an operator store, never written to disk.
+_DOCTOR_KEY = bytes.fromhex("11" * 32)
 from whistlelock.ui import LOOPBACK, make_server
 
 Check = tuple[str, bool, str]
@@ -58,10 +62,10 @@ def _check_genesis_and_drop() -> Check:
             return _fail("init spec", rec["spec"])
         sample = Path(tmp) / "sample.txt"
         sample.write_text("sample drop\n", encoding="utf-8")
-        dropped = drop(store, sample, "sample drop")
+        dropped = drop(store, sample, "sample drop", key=_DOCTOR_KEY)
         if not dropped["drop_id"].startswith("DR-"):
             return _fail("drop id", dropped["drop_id"])
-        report = verify(store)
+        report = verify(store, key=_DOCTOR_KEY)
         if not report["ok"]:
             return _fail("verify after drop", str(report["errors"]))
         ledger = (store / "ledger.jsonl").read_text(encoding="utf-8").strip().splitlines()
@@ -94,10 +98,10 @@ def _check_overdue_release() -> Check:
         init(store)
         packet = Path(tmp) / "packet.txt"
         packet.write_text("operator packet\n", encoding="utf-8")
-        place_packet(store, packet)
+        place_packet(store, packet, key=_DOCTOR_KEY)
         arm(store, 1)
         force_overdue(store)
-        result = tick(store)
+        result = tick(store, key=_DOCTOR_KEY)
         if not result.get("released"):
             return _fail("overdue did not release", str(result))
         dest = Path(result["dest"])
@@ -112,7 +116,7 @@ def _check_overdue_release() -> Check:
         before = list((store / "deadman" / "released").iterdir())
         arm(store, 1)
         force_overdue(store)
-        third = tick(store)
+        third = tick(store, key=_DOCTOR_KEY)
         if not third.get("released") or third.get("reason") == "already released":
             return _fail("re-arm did not allow release", str(third))
         after = list((store / "deadman" / "released").iterdir())
@@ -161,10 +165,10 @@ def _check_missing_drop() -> Check:
         init(store)
         sample = Path(tmp) / "sample.txt"
         sample.write_text("sample drop\n", encoding="utf-8")
-        dropped = drop(store, sample, "sample drop")
+        dropped = drop(store, sample, "sample drop", key=_DOCTOR_KEY)
         dest = store / "drops" / dropped["drop_id"] / "sample.txt"
         dest.unlink()
-        report = verify(store)
+        report = verify(store, key=_DOCTOR_KEY)
         if dropped["drop_id"] not in report["missing_files"]:
             return _fail("missing not reported", str(report))
         if report["ok"]:
@@ -180,6 +184,45 @@ def _check_loopback() -> Check:
             return _ok("loopback", "rejects 0.0.0.0")
         return _fail("loopback", str(exc))
     return _fail("loopback", "accepted 0.0.0.0")
+
+
+def _check_evidence_at_rest() -> Check:
+    marker = b"synthetic-secret-SEC069-evidence"
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Path(tmp) / "wl"
+        init(store)
+        sample = Path(tmp) / "evidence.bin"
+        sample.write_bytes(marker)
+        dropped = drop(store, sample, "sample drop", key=_DOCTOR_KEY)
+        stored = store / "drops" / dropped["drop_id"] / "evidence.bin"
+        blob = stored.read_bytes()
+        if not blob.startswith(ENVELOPE_MAGIC) or marker in blob:
+            return _fail("evidence at rest", "drop is plaintext")
+        if marker in (store / "ledger.jsonl").read_bytes():
+            return _fail("evidence at rest", "marker in ledger")
+        if _DOCTOR_KEY in b"".join(
+            path.read_bytes() for path in store.rglob("*") if path.is_file()
+        ):
+            return _fail("evidence at rest", "key written into the store")
+        arm(store, 1)
+        if tick(store, key=_DOCTOR_KEY).get("released"):
+            return _fail("evidence at rest", "released inside the window")
+        packet = Path(tmp) / "packet.bin"
+        packet.write_bytes(marker)
+        place_packet(store, packet, key=_DOCTOR_KEY)
+        sealed = (store / "deadman" / "packet" / "packet.bin").read_bytes()
+        if marker in sealed:
+            return _fail("evidence at rest", "packet is plaintext")
+        force_overdue(store)
+        result = tick(store, key=_DOCTOR_KEY)
+        if not result.get("released"):
+            return _fail("evidence at rest", str(result))
+        released = Path(result["dest"]) / "packet.bin"
+        if released.read_bytes() != marker:
+            return _fail("evidence at rest", "approved release mismatch")
+        if marker in (store / "deadman" / "packet" / "packet.bin").read_bytes():
+            return _fail("evidence at rest", "packet unsealed at rest")
+        return _ok("evidence at rest", "AES-256-GCM")
 
 
 def _check_no_mailer() -> Check:
@@ -201,6 +244,7 @@ CHECKS: tuple[Callable[[], Check], ...] = (
     _check_empty_packet_still_notices,
     _check_tamper,
     _check_missing_drop,
+    _check_evidence_at_rest,
     _check_loopback,
     _check_no_mailer,
 )

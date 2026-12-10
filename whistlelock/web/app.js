@@ -35,6 +35,9 @@
     } else {
       status = "Drop a file you already have.";
     }
+    if (state && state.confidentiality && state.confidentiality !== "file-bytes-aes-256-gcm") {
+      status += " Evidence confidentiality: " + state.confidentiality + ".";
+    }
     if (!dm.armed) {
       status += " Check-in clock is not armed.";
     } else if (dm.released) {

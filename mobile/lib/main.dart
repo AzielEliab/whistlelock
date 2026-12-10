@@ -8,8 +8,9 @@ import 'theme.dart';
 const genesisPrev =
     '0000000000000000000000000000000000000000000000000000000000000000';
 const limitation =
-    'THIS IS a local drop ledger + local dead-man copy. '
-    'THIS IS NOT a mailer, mixnet, IP mask, inbox scraper, FoldLock, or GodLock. '
+    'THIS IS an in-memory preview of a drop ledger + dead-man status. '
+    'THIS IS NOT the desktop store, encrypted file storage, a mailer, mixnet, IP mask, inbox scraper, FoldLock, or GodLock. '
+    'The desktop engine seals file bytes with AES-256-GCM. SHA-256 is not confidentiality. '
     'Hosted never holds whistle files. Demo drops are generic (sample drop).';
 
 void main() {
@@ -227,7 +228,7 @@ class _VaultPageState extends State<VaultPage> {
         padding: const EdgeInsets.all(20),
         children: [
           Text(
-            'Keep a local ledger of text you already have. If you miss a check-in, a packet is copied on this device.',
+            'Keep a local ledger of text you already have. This screen does not save a file. The desktop store seals file bytes.',
             style: Theme.of(context).textTheme.bodyLarge,
           ),
           const SizedBox(height: 16),

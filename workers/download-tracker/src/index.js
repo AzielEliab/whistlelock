@@ -40,7 +40,7 @@ const GITHUB_RELEASES = "https://github.com/AzielEliab/whistlelock/releases";
 const GITHUB_LATEST = "https://github.com/AzielEliab/whistlelock/releases/latest";
 const GITHUB_REPO = "https://github.com/AzielEliab/whistlelock";
 const LIMITATION =
-  "THIS IS: local directory store + TemporalLock-shaped rows + local dead-man copy + optional refresh of an operator-supplied source_url at verify. THIS IS NOT: rotating encrypted identity mailbox; IP-masking/proxy; mixnet/anonymous relay; boot scraper of inboxes; a public website; UL; FoldLock; EmployeeLock; GodLock; legal advice. The operator moves released packets. Dead-man copy is LOCAL. WhistleLock does not mail. Hosted never holds whistle files. Demo drops are generic (sample drop).";
+  "THIS IS: local directory store + TemporalLock-shaped rows + local dead-man copy + optional refresh of an operator-supplied source_url at verify. THIS IS NOT: rotating encrypted identity mailbox; IP-masking/proxy; mixnet/anonymous relay; boot scraper of inboxes; a public website; UL; FoldLock; EmployeeLock; GodLock; legal advice. The operator moves released packets. Dead-man copy is LOCAL. WhistleLock does not mail. Hosted never holds whistle files. Demo drops are generic (sample drop). Local file bytes are AES-256-GCM under an operator-held key. SHA-256 is not confidentiality.";
 
 function corsHeaders() {
   return {

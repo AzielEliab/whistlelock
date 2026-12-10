@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 from whistlelock.engine import (
     ENGINE_VERSION,
     LIMITATION,
+    EvidenceKeyError,
     arm,
     checkin,
     drop,
@@ -51,7 +52,12 @@ def _ensure_store() -> Path:
         init(dest)
         sample = tmp / "sample-drop.txt"
         sample.write_text("sample drop\n", encoding="utf-8")
-        drop(dest, sample, "sample drop")
+        try:
+            drop(dest, sample, "sample drop")
+        except EvidenceKeyError:
+            sample.unlink(missing_ok=True)
+        else:
+            sample.unlink(missing_ok=True)
         _STATE["store"] = dest
     return Path(str(_STATE["store"]))
 
@@ -76,6 +82,12 @@ def _receipt(store: Path) -> dict:
         "limitation": LIMITATION,
         "mails": False,
         "deadman_local": True,
+        "confidentiality": listing.get("confidentiality"),
+        "encryption_at_rest": listing.get("encryption_at_rest"),
+        "plaintext_evidence": listing.get("plaintext_evidence") or [],
+        "readable_release": listing.get("readable_release") or [],
+        "key_stored": False,
+        "ledger_labels_encrypted": False,
         "verify": {
             "ok": report["ok"],
             "rows": report["rows"],
@@ -222,7 +234,24 @@ class Handler(BaseHTTPRequestHandler):
             init(dest)
             sample = tmp / "sample-drop.txt"
             sample.write_text("sample drop\n", encoding="utf-8")
-            drop(dest, sample, "sample drop")
+            try:
+                drop(dest, sample, "sample drop")
+            except EvidenceKeyError as exc:
+                sample.unlink(missing_ok=True)
+                _STATE["tmpdir"] = tmp
+                _STATE["store"] = dest
+                self._json(
+                    409,
+                    {
+                        "error": str(exc),
+                        "store": str(dest),
+                        "limitation": LIMITATION,
+                        "key_stored": False,
+                        "encryption_at_rest": "AES-256-GCM",
+                    },
+                )
+                return
+            sample.unlink(missing_ok=True)
             _STATE["tmpdir"] = tmp
             _STATE["store"] = dest
             self._json(200, _receipt(dest))
@@ -311,13 +340,19 @@ class Handler(BaseHTTPRequestHandler):
             tmp = Path(str(_STATE["tmpdir"] or tempfile.mkdtemp(prefix="whistlelock-ui-")))
             src = tmp / name
             src.write_bytes(blob)
-            rec = drop(
-                store,
-                src,
-                str(payload.get("summary") or "sample drop"),
-                str(payload.get("source") or ""),
-                str(payload.get("url") or ""),
-            )
+            try:
+                rec = drop(
+                    store,
+                    src,
+                    str(payload.get("summary") or "sample drop"),
+                    str(payload.get("source") or ""),
+                    str(payload.get("url") or ""),
+                )
+            except EvidenceKeyError as exc:
+                self._json(409, {"error": str(exc), "limitation": LIMITATION, "key_stored": False})
+                return
+            finally:
+                src.unlink(missing_ok=True)
             out = _receipt(store)
             out["last"] = rec
             self._json(200, out)
@@ -334,7 +369,13 @@ class Handler(BaseHTTPRequestHandler):
             tmp = Path(str(_STATE["tmpdir"] or tempfile.mkdtemp(prefix="whistlelock-ui-")))
             src = tmp / name
             src.write_bytes(blob)
-            rec = place_packet(store, src)
+            try:
+                rec = place_packet(store, src)
+            except EvidenceKeyError as exc:
+                self._json(409, {"error": str(exc), "limitation": LIMITATION, "key_stored": False})
+                return
+            finally:
+                src.unlink(missing_ok=True)
             out = _receipt(store)
             out["last"] = rec
             self._json(200, out)
