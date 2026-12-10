@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
-"""WhistleLock v0 — local immutable drop ledger + dead-man packet.
+"""WhistleLock v0 — local drop ledger + dead-man packet.
 
 Not an anonymous mailer. Not an IP mask. Not an inbox scraper.
+File bytes are AES-256-GCM at rest. The operator holds the key.
 The operator moves anything that leaves this store.
 
 Spec: whistlelock-v0. Paper: WL-WP-0.1. Author: Aziel Eliab.
-Python 3 stdlib only (hashlib, json, shutil, urllib.request).
+Ledger hashing is stdlib hashlib. File confidentiality is cryptography AESGCM.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import os
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 ENGINE_VERSION = "0.1.0"
 SPEC = "whistlelock-v0"
@@ -32,14 +38,29 @@ HASHED_FIELDS = (
     "source_note",
     "prev_hash",
 )
+ENV_KEY = "WHISTLELOCK_KEY"
+ENCRYPTION = "AES-256-GCM"
+# New writes seal file bytes. An empty store has no plaintext evidence.
+CONFIDENTIALITY_SEALED = "file-bytes-aes-256-gcm"
+ENVELOPE_MAGIC = b"WL1"
+NONCE_LEN = 12
+KEY_LEN = 32
 LIMITATION = (
     "THIS IS: local directory store + TemporalLock-shaped rows + local dead-man "
     "copy + optional refresh of an operator-supplied source_url at verify. "
-    "THIS IS NOT: rotating encrypted identity mailbox; IP-masking/proxy; "
-    "mixnet/anonymous relay; boot scraper of inboxes; a public website; UL; "
-    "FoldLock; EmployeeLock; GodLock; legal advice. The operator moves released "
-    "packets on a channel they already control. WhistleLock does not mail."
+    "File bytes at rest are AES-256-GCM under an operator-held key that this store does not keep. "
+    "THIS IS NOT: confidential ledger labels; a key stored in the folder; rotating encrypted "
+    "identity mailbox; IP-masking/proxy; mixnet/anonymous relay; boot scraper of inboxes; "
+    "a public website; UL; FoldLock; EmployeeLock; GodLock; legal advice. "
+    "SHA-256 and check-in do not make storage confidential. "
+    "A readable copy is written only after the armed window lapses. "
+    "The operator moves released packets on a channel they already control. "
+    "WhistleLock does not mail."
 )
+
+
+class EvidenceKeyError(ValueError):
+    """Operator key missing or rejected. Evidence bytes were not written."""
 
 
 def utc_now() -> str:
@@ -61,6 +82,115 @@ def sha256_file(path: Path) -> tuple[str, int]:
 
 def sha256_bytes(blob: bytes) -> str:
     return hashlib.sha256(blob).hexdigest()
+
+
+def drop_aad(drop_id: str) -> bytes:
+    return b"drop:" + drop_id.encode("utf-8")
+
+
+def packet_aad(name: str) -> bytes:
+    return b"packet:" + name.encode("utf-8")
+
+
+def resolve_key(key: bytes | None = None) -> bytes:
+    """Return the operator key. Never reads or writes a key inside the store."""
+    if key is not None:
+        if not isinstance(key, (bytes, bytearray)) or len(key) != KEY_LEN:
+            raise EvidenceKeyError("operator key must be 32 bytes")
+        return bytes(key)
+    raw = os.environ.get(ENV_KEY, "").strip()
+    if not raw:
+        raise EvidenceKeyError(
+            "WHISTLELOCK_KEY is required to store or open evidence. "
+            "Provide 32 bytes as base64. The store does not keep the key. "
+            "SHA-256 does not make evidence confidential."
+        )
+    try:
+        decoded = base64.b64decode(raw, validate=True)
+    except Exception as exc:
+        raise EvidenceKeyError("WHISTLELOCK_KEY must be base64-encoded 32 bytes") from exc
+    if len(decoded) != KEY_LEN:
+        raise EvidenceKeyError("WHISTLELOCK_KEY must decode to 32 bytes")
+    return decoded
+
+
+def seal(key: bytes, plaintext: bytes, aad: bytes) -> bytes:
+    nonce = os.urandom(NONCE_LEN)
+    ciphertext = AESGCM(key).encrypt(nonce, plaintext, aad)
+    return ENVELOPE_MAGIC + nonce + ciphertext
+
+
+def open_envelope(key: bytes, blob: bytes, aad: bytes) -> bytes:
+    need = len(ENVELOPE_MAGIC) + NONCE_LEN + 16
+    if len(blob) < need or not blob.startswith(ENVELOPE_MAGIC):
+        raise EvidenceKeyError("stored evidence is not an AES-256-GCM envelope")
+    off = len(ENVELOPE_MAGIC)
+    nonce = blob[off : off + NONCE_LEN]
+    ciphertext = blob[off + NONCE_LEN :]
+    try:
+        return AESGCM(key).decrypt(nonce, ciphertext, aad)
+    except InvalidTag as exc:
+        raise EvidenceKeyError("evidence could not be opened") from exc
+
+
+def is_envelope(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    with path.open("rb") as handle:
+        return handle.read(len(ENVELOPE_MAGIC)) == ENVELOPE_MAGIC
+
+
+def _write_private(path: Path, blob: bytes) -> None:
+    path.write_bytes(blob)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        return
+
+
+def confidentiality_report(root: Path) -> dict:
+    """Report what is actually on disk. Hashing is not treated as confidentiality."""
+    p = store_paths(root)
+    plaintext: list[str] = []
+    sealed: list[str] = []
+    if p["drops"].exists():
+        for meta_path in sorted(p["drops"].glob("*/meta.json")):
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            drop_id = str(meta.get("drop_id") or meta_path.parent.name)
+            stored = Path(str(meta.get("stored_path") or ""))
+            if stored.is_file() and is_envelope(stored):
+                sealed.append(drop_id)
+            else:
+                plaintext.append(drop_id)
+    if p["packet"].exists():
+        for item in sorted(p["packet"].iterdir(), key=lambda entry: entry.name):
+            label = item.name + ("/" if item.is_dir() else "")
+            if item.is_file() and is_envelope(item):
+                sealed.append(item.name)
+            else:
+                plaintext.append(label)
+    if plaintext and sealed:
+        state = "mixed"
+    elif plaintext:
+        state = "none"
+    else:
+        state = CONFIDENTIALITY_SEALED
+    readable: list[str] = []
+    if p["released"].exists():
+        for stamp in sorted(p["released"].iterdir(), key=lambda entry: entry.name):
+            if not stamp.is_dir():
+                continue
+            for item in sorted(stamp.rglob("*")):
+                if item.is_file() and item.name != "RELEASE_NOTICE.txt" and not is_envelope(item):
+                    readable.append(f"{stamp.name}/{item.name}")
+    return {
+        "confidentiality": state,
+        "encryption_at_rest": ENCRYPTION if state == CONFIDENTIALITY_SEALED else state,
+        "plaintext_evidence": plaintext,
+        "readable_release": readable,
+        "key_stored": False,
+        "ledger_labels_encrypted": False,
+    }
 
 
 def canon(fields: dict) -> str:
@@ -171,7 +301,13 @@ def init(root: Path) -> dict:
     header = {
         "spec": SPEC,
         "created": utc_now(),
-        "note": "Local drop ledger. Operator moves released packets. No anonymous send path.",
+        "encryption_at_rest": ENCRYPTION,
+        "key_stored": False,
+        "ledger_labels_encrypted": False,
+        "note": (
+            "Local drop ledger. File bytes are AES-256-GCM. The operator holds the key. "
+            "Operator moves released packets. No anonymous send path."
+        ),
     }
     write_header(p, header)
     p["ledger"].write_text("", encoding="utf-8")
@@ -191,23 +327,41 @@ def init(root: Path) -> dict:
         encoding="utf-8",
     )
     rec = append(p, "note", "store genesis")
-    return {"store": str(root), "spec": SPEC, "genesis": rec["row_hash"]}
+    return {
+        "store": str(root),
+        "spec": SPEC,
+        "genesis": rec["row_hash"],
+        "encryption_at_rest": ENCRYPTION,
+        "key_stored": False,
+        "confidentiality": CONFIDENTIALITY_SEALED,
+    }
 
 
-def drop(root: Path, src: Path, summary: str, source: str = "", url: str = "") -> dict:
+def drop(
+    root: Path,
+    src: Path,
+    summary: str,
+    source: str = "",
+    url: str = "",
+    key: bytes | None = None,
+) -> dict:
     p = store_paths(root)
     if not p["header"].exists():
         raise ValueError("init the store first")
     src = Path(src)
     if not src.is_file():
         raise FileNotFoundError(src)
-    digest, size = sha256_file(src)
+    file_key = resolve_key(key)
+    plaintext = src.read_bytes()
+    digest = sha256_bytes(plaintext)
+    size = len(plaintext)
     drop_id = f"DR-{digest[:12]}"
     dest_dir = p["drops"] / drop_id
-    dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / src.name
-    if not dest.exists():
-        shutil.copy2(src, dest)
+    if not dest.exists() or not is_envelope(dest):
+        blob = seal(file_key, plaintext, drop_aad(drop_id))
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        _write_private(dest, blob)
     meta = {
         "drop_id": drop_id,
         "original_name": src.name,
@@ -217,8 +371,9 @@ def drop(root: Path, src: Path, summary: str, source: str = "", url: str = "") -
         "source_note": source,
         "source_url": url,
         "imported": utc_now(),
+        "encryption": ENCRYPTION,
     }
-    (dest_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    _write_private(dest_dir / "meta.json", (json.dumps(meta, indent=2) + "\n").encode("utf-8"))
     rec = append(
         p,
         "drop",
@@ -267,7 +422,7 @@ def parse_ts(ts: str) -> datetime:
     return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
-def tick(root: Path) -> dict:
+def tick(root: Path, key: bytes | None = None) -> dict:
     p = store_paths(root)
     state = load_deadman(p)
     if not state.get("armed"):
@@ -291,27 +446,54 @@ def tick(root: Path) -> dict:
     while dest.exists():
         dest = p["released"] / f"{stamp}-{n}"
         n += 1
+    files: list[Path] = []
+    refused: list[str] = []
+    if p["packet"].exists():
+        for item in sorted(p["packet"].iterdir(), key=lambda entry: entry.name):
+            if item.is_file() and is_envelope(item):
+                files.append(item)
+            else:
+                refused.append(item.name + ("/" if item.is_dir() else ""))
+    if refused:
+        return {"released": False, "reason": "plaintext packet refused", "refused": refused}
+    file_key = None
+    opened: list[tuple[str, bytes]] = []
+    if files:
+        try:
+            file_key = resolve_key(key)
+            for item in files:
+                opened.append(
+                    (item.name, open_envelope(file_key, item.read_bytes(), packet_aad(item.name)))
+                )
+        except EvidenceKeyError as exc:
+            if "could not be opened" in str(exc):
+                return {"released": False, "reason": "evidence could not be opened"}
+            return {"released": False, "reason": "key required"}
     dest.mkdir(parents=True)
     copied = []
-    if p["packet"].exists():
-        for item in p["packet"].iterdir():
-            target = dest / item.name
-            if item.is_file():
-                shutil.copy2(item, target)
-                copied.append(item.name)
-            elif item.is_dir():
-                shutil.copytree(item, target)
-                copied.append(item.name + "/")
-    notice = dest / "RELEASE_NOTICE.txt"
-    notice.write_text(
-        "WhistleLock dead-man release\n"
-        f"released_at: {utc_now()}\n"
-        f"last_checkin: {last}\n"
-        f"interval_hours: {state['interval_hours']}\n"
-        "This packet was copied locally. WhistleLock did not mail it.\n"
-        "The operator moves the files.\n",
-        encoding="utf-8",
-    )
+    try:
+        for name, plain in opened:
+            _write_private(dest / name, plain)
+            copied.append(name)
+        extra = ""
+        if copied:
+            extra = (
+                "This packet was opened from AES-256-GCM envelopes into this folder.\n"
+                "drops/ and packet/ stay encrypted. This folder is the readable copy.\n"
+            )
+        notice = (
+            "WhistleLock dead-man release\n"
+            f"released_at: {utc_now()}\n"
+            f"last_checkin: {last}\n"
+            f"interval_hours: {state['interval_hours']}\n"
+            f"{extra}"
+            "This packet was copied locally. WhistleLock did not mail it.\n"
+            "The operator moves the files.\n"
+        )
+        _write_private(dest / "RELEASE_NOTICE.txt", notice.encode("utf-8"))
+    except Exception:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
     state["released"] = True
     state["last_release"] = utc_now()
     save_deadman(p, state)
@@ -324,7 +506,7 @@ def tick(root: Path) -> dict:
     }
 
 
-def verify(root: Path, refresh: bool = False, record: bool = True) -> dict:
+def verify(root: Path, refresh: bool = False, record: bool = True, key: bytes | None = None) -> dict:
     import urllib.request
 
     p = store_paths(root)
@@ -347,13 +529,31 @@ def verify(root: Path, refresh: bool = False, record: bool = True) -> dict:
             expected = rec.get("row_hash")
     missing = []
     url_mismatch = []
+    file_key = None
+    key_error = ""
+    try:
+        file_key = resolve_key(key)
+    except EvidenceKeyError as exc:
+        key_error = str(exc)
     for meta_path in p["drops"].glob("*/meta.json"):
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         stored = Path(meta["stored_path"])
         if not stored.is_file():
             missing.append(meta["drop_id"])
             continue
-        got, _n = sha256_file(stored)
+        blob = stored.read_bytes()
+        if not blob.startswith(ENVELOPE_MAGIC):
+            errors.append(f"drop {meta['drop_id']} plaintext evidence refused")
+            continue
+        if file_key is None:
+            errors.append(f"drop {meta['drop_id']} {key_error}")
+            continue
+        try:
+            plain = open_envelope(file_key, blob, drop_aad(str(meta["drop_id"])))
+        except EvidenceKeyError as exc:
+            errors.append(f"drop {meta['drop_id']} {exc}")
+            continue
+        got = sha256_bytes(plain)
         if got != meta["payload_sha256"]:
             errors.append(f"drop {meta['drop_id']} payload hash mismatch")
         if refresh and meta.get("source_url"):
@@ -391,6 +591,7 @@ def list_store(root: Path) -> dict:
     if p["ledger"].exists():
         with p["ledger"].open(encoding="utf-8") as f:
             rows = sum(1 for line in f if line.strip())
+    report = confidentiality_report(root)
     return {
         "store": str(root),
         "spec": load_header(p)["spec"],
@@ -398,21 +599,29 @@ def list_store(root: Path) -> dict:
         "drops": drops,
         "deadman": load_deadman(p),
         "packet_items": [x.name for x in p["packet"].iterdir()] if p["packet"].exists() else [],
+        "confidentiality": report["confidentiality"],
+        "encryption_at_rest": report["encryption_at_rest"],
+        "plaintext_evidence": report["plaintext_evidence"],
+        "readable_release": report["readable_release"],
+        "key_stored": False,
+        "ledger_labels_encrypted": False,
     }
 
 
-def place_packet(root: Path, src: Path) -> dict:
-    """Copy a file the operator already has into deadman/packet/. Not a mailer."""
+def place_packet(root: Path, src: Path, key: bytes | None = None) -> dict:
+    """Seal a file the operator already has into deadman/packet/. Not a mailer."""
     p = store_paths(root)
     if not p["header"].exists():
         raise ValueError("init the store first")
     src = Path(src)
     if not src.is_file():
         raise FileNotFoundError(src)
+    file_key = resolve_key(key)
+    blob = seal(file_key, src.read_bytes(), packet_aad(src.name))
     p["packet"].mkdir(parents=True, exist_ok=True)
     dest = p["packet"] / src.name
-    shutil.copy2(src, dest)
-    return {"packet": str(dest), "name": src.name}
+    _write_private(dest, blob)
+    return {"packet": str(dest), "name": src.name, "encryption": ENCRYPTION}
 
 
 def force_overdue(root: Path) -> dict:

@@ -1,11 +1,11 @@
 ---
 name: WhistleLock
-description: Use this when someone already has a whistle file and needs a local hashed drop ledger plus a local dead-man copy. Not a mailer. Hosted /v1 never stores drops. Dual surface: Worker /v1 + catalog MCP. This Worker /v1/mesh/* PROXY to aziel-runtime via AZIEL_RUNTIME. Suite mesh default OFF. QNM-BUILD-1.0 live|locked|isolated. QNS-CD-1.0 photon QNS1 packet transfer (hub cite / Worker mesh cross-map only; no public qnsd proxy). No Node Gate. No auto-heal. Not anonymity. Author Aziel Eliab.
+description: Use this when someone already has a whistle file and needs a local hashed drop ledger plus a local dead-man copy. File bytes are AES-256-GCM; the operator holds the key. Not a mailer. Hosted /v1 never stores drops. Dual surface: Worker /v1 + catalog MCP. This Worker /v1/mesh/* PROXY to aziel-runtime via AZIEL_RUNTIME. Suite mesh default OFF. QNM-BUILD-1.0 live|locked|isolated. QNS-CD-1.0 photon QNS1 packet transfer (hub cite / Worker mesh cross-map only; no public qnsd proxy). No Node Gate. No auto-heal. Not anonymity. Author Aziel Eliab.
 ---
 
 # WhistleLock skill
 
-WhistleLock is a **local folder** that copies a file you already have, hashes it, and chains the row. If you stop checking in, it copies a packet you already placed into `released/`. **It does not mail.** It does not rotate From: addresses. It does not hide your IP. It does not scrape inboxes.
+WhistleLock is a **local folder** that copies a file you already have, hashes it, seals the file bytes with AES-256-GCM, and chains the row. The operator holds the key. The store does not keep the key. Hashing is not confidentiality. If you stop checking in, it opens a packet you already placed into `released/`. **It does not mail.** It does not rotate From: addresses. It does not hide your IP. It does not scrape inboxes.
 
 Call it when:
 
@@ -53,7 +53,7 @@ Then `whistlelock ui` → http://127.0.0.1:8873 (loopback only). Tap **Init / Dr
 
 ## Honest one-liner
 
-THIS IS a local vault + chained rows + local dead-man copy. THIS IS NOT a mailer, mixnet, IP mask, inbox scraper, UL, FoldLock, EmployeeLock, or GodLock.
+THIS IS a local directory store with AES-256-GCM file bytes + chained rows + local dead-man copy. The key is not in the store. Ledger labels are not encrypted. THIS IS NOT a mailer, mixnet, IP mask, inbox scraper, UL, FoldLock, EmployeeLock, or GodLock.
 
 Forks are welcome and always allowed.
 

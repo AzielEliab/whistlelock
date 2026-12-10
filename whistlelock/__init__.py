@@ -1,5 +1,7 @@
 """WhistleLock: local drop ledger + dead-man copy. Not a mailer.
 
+File bytes are AES-256-GCM. The operator holds the key. SHA-256 is not confidentiality.
+
 Store the record. Chain the row. Release the packet locally.
 The operator carries it.
 

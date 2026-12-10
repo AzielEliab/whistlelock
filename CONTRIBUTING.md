@@ -14,7 +14,7 @@ pip install -e ".[dev]"
 python -m pytest -q
 ```
 
-Python 3.10+. Engine is stdlib only. pytest is the dev extra.
+Python 3.10+. The ledger uses the stdlib. File bytes use `cryptography` AES-GCM. pytest is the dev extra.
 No network. No ML. No mailer.
 
 ## Ground rules

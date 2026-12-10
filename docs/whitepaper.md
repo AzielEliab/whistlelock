@@ -1,6 +1,6 @@
 # WhistleLock
 
-Local immutable drop + dead-man packet
+Local drop + dead-man packet
 
 **Paper ID:** WL-WP-0.1
 **Product:** WhistleLock v0
@@ -16,12 +16,12 @@ Store the record. Chain the row. Release the packet locally. The operator carrie
 
 ## Abstract
 
-WhistleLock is a local vault for materials the operator already holds:
+WhistleLock is a local store for materials the operator already holds:
 whistle records, investigative files, journalist correspondence saved as
-files, and databases in the operator’s possession. Drops are copied into
-the store, hashed, and written to an append-only ledger. A dead-man
+files, and databases in the operator’s possession. Drops are sealed with
+AES-256-GCM, hashed, and written to an append-only ledger. A dead-man
 switch watches a check-in clock. If the clock lapses, the pre-placed
-packet is copied into `released/`.
+packet is opened into `released/`.
 
 WhistleLock does not mail. It does not rotate sender addresses. It does
 not mask IP. It does not scrape inboxes at boot. Those would be an
@@ -37,9 +37,9 @@ the packet moves.
 
 WhistleLock answers those with three local acts:
 
-1. **Drop** — copy a file the operator already has. Hash it. Ledger it.
+1. **Drop** — seal a file the operator already has with AES-256-GCM. Hash the plaintext. Ledger the hash.
 2. **Chain** — each ledger row names the previous row’s hash. Delete is not a command.
-3. **Dead-man** — if check-in stops, copy the packet the operator pre-placed into `released/`.
+3. **Dead-man** — if check-in stops, open the sealed packet the operator pre-placed into `released/`.
 
 Accuracy is re-hashing what is already in the store. It is not a search
 of other people’s mail.
@@ -49,6 +49,8 @@ of other people’s mail.
 **This is**
 
 - a directory store with `HEADER.json`, `ledger.jsonl`, `drops/`, `deadman/packet/`, `deadman/released/`;
+- AES-256-GCM envelopes for drop and packet file bytes (`WL1` + 12-byte nonce + ciphertext);
+- an operator-held 32-byte key (`WHISTLELOCK_KEY`, base64) that is not written into the store;
 - TemporalLock-shaped rows;
 - a local dead-man copy;
 - optional refresh of an operator-supplied `source_url` at verify time.
@@ -86,7 +88,11 @@ STORE/
 `HEADER.spec` = `whistlelock-v0`.
 
 Drop meta: `drop_id`, `original_name`, `stored_path`, `size_bytes`,
-`payload_sha256`, `source_note`, `source_url`, `imported`.
+`payload_sha256`, `source_note`, `source_url`, `imported`, `encryption`.
+
+The stored file is an envelope, not the plaintext. `payload_sha256` is the
+SHA-256 of the plaintext. Ledger labels (summary, source note, file name)
+are not encrypted.
 
 ## 4. Ledger
 
@@ -110,8 +116,9 @@ A correction is a new row. The old line stays.
 python3 whistlelock.py drop STORE FILE --summary TEXT [--source NOTE] [--url URL]
 ```
 
-Copies FILE into `drops/DR-<first12 of sha256>/`. Writes `meta.json`.
-Appends a drop row with the payload digest.
+Seals FILE into `drops/DR-<first12 of sha256>/` as AES-256-GCM. Writes `meta.json`.
+Appends a drop row with the plaintext digest. Refuses to write when
+`WHISTLELOCK_KEY` is missing. The key is not stored.
 
 `--url` is a locator the operator already knows (a public page they
 saved from). It is not a hunt instruction. `verify --refresh` may fetch
@@ -124,16 +131,19 @@ WhistleLock does not collect mail.
 ## 6. Dead-man
 
 ```
+python3 whistlelock.py packet STORE FILE
 python3 whistlelock.py arm STORE --hours N
 python3 whistlelock.py checkin STORE
 python3 whistlelock.py tick STORE
 ```
 
 Arm sets interval and stamps check-in. Check-in resets the clock. Tick
-does nothing inside the window. Past the window, tick copies
-`deadman/packet/` to `deadman/released/<UTC>/`, writes
+does nothing inside the window. Past the window, tick opens sealed files
+from `deadman/packet/` into `deadman/released/<UTC>/`, writes
 `RELEASE_NOTICE.txt`, ledgers `release`, and will not copy again until
-the operator arms again.
+the operator arms again. `drops/` and `packet/` stay sealed. A packet
+file that is not an envelope is not copied. Without the operator key,
+tick does not release and does not mark the clock released.
 
 Boot / cron is the operator’s. Example local unit only:
 
@@ -142,10 +152,11 @@ Boot / cron is the operator’s. Example local unit only:
 */15 * * * * python3 /path/whistlelock.py tick /path/STORE
 ```
 
-No mailer in that line. No IP flag. No rotating From:.
+That line needs `WHISTLELOCK_KEY` in the environment or tick will not open the packet. No mailer in that line. No IP flag. No rotating From:.
 
 If the packet directory is empty, release still happens and the notice
-file is the whole payload. Put the real files in `packet/` before you arm.
+file is the whole payload. Seal the real files with `packet` before you arm.
+A file copied into `packet/` by hand is not an envelope and is not released.
 
 ## 7. Verify
 
@@ -153,7 +164,7 @@ file is the whole payload. Put the real files in `packet/` before you arm.
 python3 whistlelock.py verify STORE [--refresh]
 ```
 
-Walks the ledger (hash + `prev_hash`). Re-hashes each stored drop.
+Walks the ledger (hash + `prev_hash`). Opens each stored drop with the operator key and re-hashes the plaintext. A plaintext file, or a file that does not open, is not a pass.
 Reports missing files. `--refresh` only hits URLs written at ingest. It
 does not discover new sources.
 
@@ -164,6 +175,7 @@ A verify row is itself appended (so the check is in the chain).
 ```
 python3 whistlelock.py init STORE
 python3 whistlelock.py drop STORE FILE --summary TEXT [--source NOTE] [--url URL]
+python3 whistlelock.py packet STORE FILE
 python3 whistlelock.py checkin STORE
 python3 whistlelock.py arm STORE --hours N
 python3 whistlelock.py tick STORE
@@ -178,9 +190,10 @@ Package also: `whistlelock ui` (127.0.0.1:8873), `whistlelock doctor`.
 | File | Role |
 |------|------|
 | `whistlelock.py` | runtime |
-| `whistlelock/engine.py` | store, ledger, dead-man |
+| `whistlelock/engine.py` | store, ledger, dead-man, AES-256-GCM |
 | `docs/whitepaper.md` | this paper |
 | Python 3 stdlib | hashlib, json, shutil, urllib.request |
+| `cryptography` | AESGCM for file bytes |
 
 Smoke:
 
@@ -205,9 +218,14 @@ python3 whistlelock.py list /tmp/wl
 
 ## 11. Limits
 
-WhistleLock v0 does not encrypt the store, does not set exhibit numbers,
+WhistleLock v0 seals drop and packet file bytes with AES-256-GCM. It does
+not encrypt ledger labels, file names, or source notes. It does not keep
+the key, and it does not choose an OS keyring or hardware token; that
+custody choice remains the operator’s. It does not set exhibit numbers,
 does not decide whether a record should be published, does not contact
-journalists, and does not hide the operator’s network identity.
+journalists, and does not hide the operator’s network identity. After an
+approved release, `released/` is a readable copy on this computer.
+SHA-256 and the check-in clock are integrity and timing, not confidentiality.
 
 ## 12. Status
 

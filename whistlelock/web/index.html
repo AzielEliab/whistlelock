@@ -16,6 +16,7 @@
   <main>
     <h1>Keep a local ledger</h1>
     <p class="lede">Drop a file you already have. If you miss a check-in, a packet you placed is copied on this computer.</p>
+    <p class="help">File bytes are AES-256-GCM on this computer. Set WHISTLELOCK_KEY before you drop. The key is not saved in the store. The summary line is not encrypted. SHA-256 checks the chain; it does not make a file confidential.</p>
 
     <p id="kid-plain" class="status" aria-live="polite">Reading the store on this computer…</p>
 
@@ -80,10 +81,12 @@
     <details id="about">
       <summary>About</summary>
       <p>
-        THIS IS: a local vault + a chained ledger + a local dead-man copy.
-        THIS IS NOT: a mailer, a rotating From: address, IP masking, a mixnet,
-        an inbox scraper, a public website, UL, FoldLock, EmployeeLock, or
-        GodLock. Dead-man copy is local. WhistleLock does not mail.
+        THIS IS: a local directory store + a chained ledger + a local dead-man copy.
+        File bytes at rest are AES-256-GCM. The key stays with the operator.
+        THIS IS NOT: a stored key, encrypted ledger labels, a mailer, a rotating From: address,
+        IP masking, a mixnet, an inbox scraper, a public website, UL, FoldLock,
+        EmployeeLock, or GodLock. A readable copy is written only after the armed
+        window lapses. Dead-man copy is local. WhistleLock does not mail.
         Hosted never holds whistle files.
         Demo drops are generic (“sample drop”).
       </p>

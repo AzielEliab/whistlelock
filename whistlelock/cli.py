@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Sequence
 
 from whistlelock import __version__
-from whistlelock.engine import arm, checkin, drop, init, list_store, tick, verify
+from whistlelock.engine import arm, checkin, drop, init, list_store, place_packet, tick, verify
 
 HELP = """\
 usage: whistlelock <command> [options]
@@ -33,8 +33,9 @@ Start
 
 Common
   init STORE                 Create a store folder
-  drop STORE FILE            Copy a file you already have into the store
+  drop STORE FILE            Seal a file you already have into the store
                              (--summary TEXT is required)
+  packet STORE FILE          Seal a file into the dead-man packet
   checkin STORE              Reset the check-in clock
   arm STORE --hours N        Set how many hours until a local copy
   tick STORE                 If the window has passed, copy the packet here
@@ -56,7 +57,12 @@ Examples
   whistlelock ui
   whistlelock init ./STORE
   whistlelock drop ./STORE ./notes.txt --summary "sample drop"
+  whistlelock packet ./STORE ./notes.txt
   whistlelock doctor
+
+File bytes use AES-256-GCM. Set WHISTLELOCK_KEY to 32 bytes of base64.
+The store does not keep that key. SHA-256 is a chain check, not confidentiality.
+Ledger labels (summary, source note, file name) are not encrypted.
 
 Author: Aziel Eliab
 """
@@ -99,6 +105,10 @@ def _usage_hint(prog: str, message: str) -> str:
             'Drop needs a store, a file, and a summary.\n'
             'Next: whistlelock drop ./STORE ./file.txt --summary "sample drop"'
         ),
+        "whistlelock packet": (
+            "Packet needs a store and a file you already have.\n"
+            "Next: whistlelock packet ./STORE ./file.txt"
+        ),
         "whistlelock checkin": "Check-in needs a store.\nNext: whistlelock checkin ./STORE",
         "whistlelock arm": (
             "Arm needs a store and how many hours to wait.\n"
@@ -135,6 +145,10 @@ def _build_parser() -> FriendlyParser:
     d.add_argument("--summary", default=None)
     d.add_argument("--source", default="")
     d.add_argument("--url", default="")
+
+    pkt = sub.add_parser("packet", parents=[machine], help="Seal a file into the dead-man packet.")
+    pkt.add_argument("store")
+    pkt.add_argument("file")
 
     c = sub.add_parser("checkin", parents=[machine], help="Reset the check-in clock.")
     c.add_argument("store")
@@ -190,6 +204,12 @@ def _explain(exc: BaseException, store: str) -> str:
         return f"No store at {store} yet.\nNext: whistlelock init {store}"
     if "hours must be" in text:
         return f"Hours must be greater than 0.\nNext: whistlelock arm {store} --hours 24"
+    if "WHISTLELOCK_KEY" in text or "operator key" in text:
+        return (
+            f"{text}\n"
+            f"Next: export WHISTLELOCK_KEY to 32 bytes of base64, then retry. "
+            f"Do not put that key inside {store}."
+        )
     return f"{text}\nNext: whistlelock --help"
 
 
@@ -200,7 +220,12 @@ def _fmt_list(data: dict) -> str:
         f"Spec: {data['spec']}",
         f"Rows: {data['rows']}",
         f"Drops: {len(data['drops'])}",
+        "File bytes: AES-256-GCM at rest. The key is not in this folder.",
+        "Ledger labels are not encrypted.",
     ]
+    readable = data.get("readable_release") or []
+    if readable:
+        lines.append("Readable copies from an approved release: " + ", ".join(readable))
     for item in data["drops"]:
         lines.append(f"  {item.get('drop_id', '')}  {item.get('original_name', '')}")
     packet = data.get("packet_items") or []
@@ -228,6 +253,23 @@ def _fmt_tick(rec: dict, store: str) -> str:
         return f"Already copied on this computer.\nNext: whistlelock arm {store} --hours 24"
     if reason == "no checkin clock":
         return f"There is no check-in clock yet.\nNext: whistlelock arm {store} --hours 24"
+    if reason == "evidence could not be opened":
+        return (
+            "The packet could not be opened with this key.\n"
+            f"Next: check WHISTLELOCK_KEY, then whistlelock tick {store}"
+        )
+    if reason == "key required":
+        return (
+            "The packet is encrypted and this command has no key.\n"
+            f"Next: set WHISTLELOCK_KEY, then whistlelock tick {store}. "
+            "Do not put the key inside the store."
+        )
+    if reason == "plaintext packet refused":
+        refused = ", ".join(rec.get("refused") or []) or "a file"
+        return (
+            f"Refused to copy plaintext packet files: {refused}\n"
+            f"Next: whistlelock packet {store} ./file.txt"
+        )
     if rec.get("released") and rec.get("dest"):
         copied = ", ".join(rec.get("copied") or []) or "notice only"
         return (
@@ -313,7 +355,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 rec,
                 as_json,
                 f"Store ready: {rec['store']}\n"
-                f"Spec: {rec['spec']}\n\n"
+                f"Spec: {rec['spec']}\n"
+                "File bytes: AES-256-GCM. Set WHISTLELOCK_KEY. The store does not keep it.\n\n"
                 f'Next: whistlelock drop {store} ./file.txt --summary "sample drop"',
             )
             return 0
@@ -334,6 +377,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"SHA-256: {rec['payload_sha256']}\n"
                 f"Size: {rec['size']} bytes\n\n"
                 f"Next: whistlelock verify {store}",
+            )
+            return 0
+        if args.cmd == "packet":
+            rec = place_packet(Path(store), Path(args.file))
+            _emit(
+                rec,
+                as_json,
+                f"Packet stored encrypted: {rec['name']}\n"
+                "The key was not written into the store.\n\n"
+                f"Next: whistlelock arm {store} --hours 24",
             )
             return 0
         if args.cmd == "checkin":

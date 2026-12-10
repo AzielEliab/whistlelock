@@ -9,8 +9,14 @@ Keep a local ledger of a file you already have. If you miss a check-in, a packet
 ## Start
 
 1. `python -m venv .venv && . .venv/bin/activate && pip install -e .`
-2. `whistlelock ui`
-3. Open http://127.0.0.1:8873/ and tap **Drop a file**.
+2. Set an operator key. WhistleLock does not write it into the store:
+
+```bash
+export WHISTLELOCK_KEY="$(python -c 'import os,base64; print(base64.b64encode(os.urandom(32)).decode())')"
+```
+
+3. `whistlelock ui`
+4. Open http://127.0.0.1:8873/ and tap **Drop a file**.
 
 `whistlelock doctor` checks this machine. `whistlelock --help` lists commands. Add `--json` when you need the same fields as JSON.
 
@@ -21,7 +27,8 @@ The same commands work as `python3 whistlelock.py`.
 | Command | What you get |
 | --- | --- |
 | `init STORE` | A new store folder |
-| `drop STORE FILE --summary TEXT` | A copy of a file you already have |
+| `drop STORE FILE --summary TEXT` | An AES-256-GCM copy of a file you already have |
+| `packet STORE FILE` | That file sealed into the dead-man packet |
 | `checkin STORE` | The check-in clock reset |
 | `arm STORE --hours N` | Hours until a local copy |
 | `tick STORE` | A local copy, if the window has passed |
@@ -52,7 +59,9 @@ STORE/
   deadman/released/<UTC>/
 ```
 
-`tick` copies `deadman/packet/` to `deadman/released/<UTC>/` and writes `RELEASE_NOTICE.txt`. The copy stays in that folder. You move the files. An empty packet still writes the notice.
+`drop` and `packet` seal file bytes with AES-256-GCM (`WL1` + nonce + ciphertext). SHA-256 still chains the ledger. Hashing and check-in do not make a file confidential. The key is `WHISTLELOCK_KEY` (32 bytes, base64) and is not stored in the folder. Summary lines, source notes, and file names stay visible, so do not put evidence text in them.
+
+`tick` opens sealed packet files into `deadman/released/<UTC>/` only after the armed window lapses, and writes `RELEASE_NOTICE.txt`. That folder is the readable copy. `drops/` and `packet/` stay sealed. You move the files. An empty packet still writes the notice. A file placed in `packet/` by hand, without `packet`, is not copied.
 
 A check every 15 minutes, on this machine, for this store:
 
@@ -60,7 +69,9 @@ A check every 15 minutes, on this machine, for this store:
 */15 * * * * whistlelock tick /path/STORE
 ```
 
-Python 3 stdlib only for the engine (`hashlib`, `json`, `shutil`, `urllib.request`).
+That crontab needs `WHISTLELOCK_KEY` in its environment. Without the key, tick does not open the packet and does not mark it released.
+
+Ledger code uses the Python 3 stdlib (`hashlib`, `json`, `shutil`, `urllib.request`). File confidentiality uses `cryptography` AES-GCM.
 
 ## Phone
 
